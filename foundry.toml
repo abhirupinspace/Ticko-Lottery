@@ -10,6 +10,7 @@ optimizer = true
 optimizer_runs = 200
 via_ir = false
 evm_version = "cancun"
+ignored_error_codes = [6546]
 
 # Testing configuration
 gas_reports = ["*"]
@@ -22,6 +23,7 @@ remappings = [
     "@gelato/vrf-contracts/=lib/vrf-contracts/contracts/",
     "@uniswap/v3-core/=lib/v3-core/contracts/",
     "@uniswap/v3-periphery/=lib/v3-periphery/contracts/",
+    "@pythnetwork/pyth-sdk-solidity/=lib/pyth-sdk-solidity/target_chains/ethereum/sdk/solidity/",
     "forge-std/=lib/forge-std/src/"
 ]
 

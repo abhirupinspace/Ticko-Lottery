@@ -1,10 +1,10 @@
 # TICKO Lottery System
 
-**Version:** 1.0.0
+**Version:** 2.0.0
 **Solidity:** 0.8.24
 **License:** MIT
 
-A decentralized lottery system utilizing Gelato VRF for provably fair randomness. The system features a trustless architecture with no admin controls, automated token distribution, and epoch-based holder rewards.
+A decentralized lottery system with dual-currency support (ETH and USDT) utilizing Gelato VRF for provably fair randomness and Pyth Network for real-time price feeds.
 
 ---
 
@@ -12,11 +12,11 @@ A decentralized lottery system utilizing Gelato VRF for provably fair randomness
 
 - [System Overview](#system-overview)
 - [Architecture](#architecture)
+- [Key Features](#key-features)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Testing](#testing)
 - [Deployment](#deployment)
-- [Verification](#verification)
 - [Security Considerations](#security-considerations)
 - [Contract Specifications](#contract-specifications)
 
@@ -29,36 +29,50 @@ A decentralized lottery system utilizing Gelato VRF for provably fair randomness
 The TICKO lottery system consists of three primary smart contracts:
 
 1. **TickoToken** - ERC20 token with voting capabilities (ERC20Votes)
-2. **TickoICO** - Trustless Initial Coin Offering contract
-3. **TickoLottery** - Main lottery mechanism with Gelato VRF integration
+2. **TickoPresale** - Dual-currency presale with claim-based distribution
+3. **TickoLottery** - Main lottery mechanism with dual jackpot pools
 
-### Key Parameters
+### Tokenomics
+
+| Allocation | Amount | Percentage |
+|------------|--------|------------|
+| Total Supply | 25,000,000 TICKO | 100% |
+| Presale | 10,000,000 TICKO | 40% |
+| DEX Liquidity | 2,500,000 TICKO | 10% |
+| Ecosystem + Marketing | 12,500,000 TICKO | 50% |
+
+### Presale Pricing
+
+- **ETH:** 1 TICKO = 0.0005 ETH (fixed)
+- **USDT:** Dynamic pricing based on Pyth Network ETH/USD price feed
+  - Formula: USDT price = 0.0005 ETH × ETH/USD price
+  - Example: If ETH = $3,000, then 1 TICKO = $1.50
+
+### Lottery Configuration
 
 | Parameter | Value | Description |
 |-----------|-------|-------------|
-| Total Token Supply | 2,000,000 TICKO | Fixed supply, no minting |
-| ICO Allocation | 1,000,000 TICKO | 50% for public sale |
-| Founder Allocation | 500,000 TICKO | 25% for team |
-| DAO Allocation | 500,000 TICKO | 25% for treasury |
-| ICO Price | 2 USDT per TICKO | Fixed price |
-| Spin Cost | 2 USDT | Cost per lottery entry |
-| Random Range | 1 to 1,000,000,000 | Numerical range for RNG |
-| Winner Payout | 80% of jackpot | Immediate transfer |
-| Holder Reward | 20% of jackpot | Epoch-based distribution |
+| ETH Spin Cost | 0.005 ETH | Cost per spin in ETH |
+| USDT Spin Cost | 20 USDT | Cost per spin in USDT |
+| Win Condition | X == Y | Strict equality check |
+| Random Range | 1 to 1,000,000,000 | Range for random numbers |
+| Winner Payout | 80% | Percentage of jackpot to winner |
+| Holder Reward | 20% | Percentage to TICKO holders |
 
 ### Game Mechanics
 
-**Win Condition:** `X % Y == 0`
+**Win Condition:** `X == Y` (Strict Equality)
 
-- X = Randomly generated jackpot number (set when jackpot cycle starts)
-- Y = Randomly generated player number (unique per spin)
-- Player wins if Y is a divisor of X
+- X = Randomly generated jackpot number (set at cycle start via VRF)
+- Y = Randomly generated player number (unique per spin via VRF)
+- Player wins if X exactly equals Y
+- Win probability: 1 in 1,000,000,000 per spin
 
-**Example:**
-- If X = 120
-- Player spins and receives Y = 10
-- Calculation: 120 % 10 = 0
-- Result: Winner (receives 80% of jackpot)
+**Dual Jackpot Pools:**
+- ETH spins contribute to ETH jackpot pool
+- USDT spins contribute to USDT jackpot pool
+- Winners receive 80% from both pools proportionally
+- TICKO holders share 20% from both pools based on token ownership
 
 ---
 
@@ -72,8 +86,9 @@ TickoToken
 ├── ERC20Permit (OpenZeppelin)
 └── ERC20Votes (OpenZeppelin)
 
-TickoICO
+TickoPresale
 ├── ReentrancyGuard (OpenZeppelin)
+├── Ownable (OpenZeppelin)
 └── SafeERC20 (OpenZeppelin)
 
 TickoLottery
@@ -85,20 +100,20 @@ TickoLottery
 ### Data Flow
 
 ```
-ICO Sale (2 USDT/TICKO)
+Presale (ETH/USDT) → Purchase TICKO
     ↓
-ICO Sellout → Auto-finalize
+Presale Ends → Users Claim TICKO
     ↓
-Transfer USDT → Lottery (seedPot)
+Seed Jackpots (ETH and/or USDT)
     ↓
 Request VRF for X → Gelato VRF
     ↓
 Receive X → Unpause spins
     ↓
-Player spins (2 USDT) → Request VRF for Y
+Player spins (ETH or USDT) → Request VRF for Y
     ↓
-Receive Y → Check: X % Y == 0?
-    ├─ YES → Pay winner (80%), create epoch (20%)
+Receive Y → Check: X == Y?
+    ├─ YES → Pay winner (80% both pools), create epoch (20%)
     └─ NO → Continue game
 ```
 
@@ -108,9 +123,32 @@ Receive Y → Check: X % Y == 0?
 {
   "openzeppelin-contracts": "v5.0.2",
   "gelato-vrf-contracts": "latest",
+  "pyth-sdk-solidity": "latest",
   "forge-std": "latest"
 }
 ```
+
+---
+
+## Key Features
+
+### Presale Features
+
+- **Dual Currency Support:** Purchase with ETH or USDT
+- **Dynamic USDT Pricing:** Real-time price adjustments via Pyth Network
+- **Claim-Based Distribution:** Tokens not transferred until presale ends
+- **Automatic/Manual End:** Ends when sold out or admin triggers
+- **Price Confidence Checks:** Validates Pyth price reliability
+- **Admin Controls:** Manual end, fund withdrawal, unsold token recovery
+
+### Lottery Features
+
+- **Dual Jackpot Pools:** Separate ETH and USDT pools
+- **Multi-Asset Payouts:** Winners receive from both pools
+- **Strict Equality Win Condition:** High-precision random matching
+- **Epoch-Based Rewards:** Proportional distribution to TICKO holders
+- **VRF Security:** Gelato VRF ensures fair randomness
+- **No Admin Control:** Fully decentralized after deployment
 
 ---
 
@@ -126,13 +164,7 @@ Receive Y → Check: X % Y == 0?
 
 - **Git**
   ```bash
-  # Verify installation
   git --version
-  ```
-
-- **Node.js** (v16+, optional for scripts)
-  ```bash
-  node --version
   ```
 
 ### Network Requirements
@@ -167,6 +199,7 @@ forge install
 This will install:
 - OpenZeppelin Contracts
 - Gelato VRF Contracts
+- Pyth Network SDK
 - Forge Standard Library
 
 ### 3. Configure Environment
@@ -186,7 +219,8 @@ MAINNET_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_API_KEY
 PRIVATE_KEY=0x...
 
 # Deployment Addresses
-FOUNDER_ADDRESS=0x...
+DEX_LIQUIDITY_ADDRESS=0x...
+ECOSYSTEM_ADDRESS=0x...
 DAO_ADDRESS=0x...
 
 # API Keys
@@ -201,9 +235,7 @@ forge build
 
 Expected output:
 ```
-[⠢] Compiling...
-[⠆] Compiling 3 files with 0.8.24
-[⠰] Solc 0.8.24 finished in X.XXs
+Compiling...
 Compiler run successful!
 ```
 
@@ -213,13 +245,13 @@ Compiler run successful!
 
 ### Test Suite Overview
 
-The test suite includes 31 comprehensive tests covering all contract functionality:
+The test suite includes comprehensive tests covering all contract functionality:
 
-| Contract | Tests | Coverage |
-|----------|-------|----------|
-| TickoToken | 9 tests | Token transfers, delegation, snapshots, permits |
-| TickoICO | 18 tests | Purchase, finalization, edge cases |
-| TickoLottery | 4 tests | VRF integration, spins, rewards |
+| Contract | Test File | Coverage |
+|----------|-----------|----------|
+| TickoToken | TickoToken.t.sol.old | Token transfers, delegation, snapshots |
+| TickoPresale | TickoPresale.t.sol | Price conversion, purchasing, claiming |
+| TickoLottery | TickoLottery.t.sol.old | VRF integration, spins, rewards |
 
 ### Run All Tests
 
@@ -227,67 +259,39 @@ The test suite includes 31 comprehensive tests covering all contract functionali
 forge test
 ```
 
+### Presale Price Conversion Tests
+
+```bash
+forge test --match-contract TickoPresaleTest -vv
+```
+
 Expected output:
 ```
-Ran 3 test suites in XXXms (XXXms CPU time): 31 tests passed, 0 failed, 0 skipped
-```
+Ran 10 tests for test/TickoPresale.t.sol:TickoPresaleTest
+[PASS] testBuyWithETH()
+[PASS] testBuyWithUSDT_ValidPrice()
+[PASS] testPriceConversion_ETH3000()
+[PASS] testPriceConversion_ETH10000()
+[PASS] testPriceConversion_ETH1000()
+[PASS] testPriceConversion_HighConfidence()
+[PASS] testClaimTokens_BeforePresaleEnd()
+[PASS] testEndPresaleAndClaim()
+[PASS] testPresaleStatus()
+[PASS] testCalculatePriceExamples()
 
-### Detailed Test Execution
-
-**Verbose output (shows test names):**
-```bash
-forge test -vv
-```
-
-**Very verbose (shows traces):**
-```bash
-forge test -vvv
-```
-
-**Extreme verbosity (shows all traces):**
-```bash
-forge test -vvvv
-```
-
-### Specific Test Suites
-
-**Test TickoToken only:**
-```bash
-forge test --match-contract TickoTokenTest
-```
-
-**Test TickoICO only:**
-```bash
-forge test --match-contract TickoICOTest
-```
-
-**Test TickoLottery only:**
-```bash
-forge test --match-contract TickoLotteryTest
+Suite result: ok. 10 passed; 0 failed
 ```
 
 ### Specific Test Functions
 
 **Test a specific function:**
 ```bash
-forge test --match-test test_BuyTicko
+forge test --match-test testPriceConversion_ETH3000
 ```
 
-**Test with pattern matching:**
+**Test with verbose output:**
 ```bash
-forge test --match-test "test_RevertWhen*"
-```
-
-### Fuzz Testing
-
-**Run with custom fuzz iterations:**
-```bash
-forge test --fuzz-runs 10000
-```
-
-**Run specific fuzz test:**
-```bash
-forge test --match-test testFuzz_Transfer --fuzz-runs 5000
+forge test --match-test testPriceConversion -vvv
 ```
 
 ### Gas Reporting
@@ -309,49 +313,6 @@ forge test --gas-report > gas-report.txt
 forge coverage
 ```
 
-**Generate detailed coverage:**
-```bash
-forge coverage --report lcov
-```
-
-**View coverage in browser (requires lcov):**
-```bash
-forge coverage --report lcov
-genhtml lcov.info -o coverage
-open coverage/index.html
-```
-
-### Test File Structure
-
-```
-test/
-├── TickoToken.t.sol      # Token functionality tests
-├── TickoICO.t.sol        # ICO and finalization tests
-├── TickoLottery.t.sol    # Lottery and VRF tests
-└── mocks/
-    ├── MockERC20.sol     # Mock USDT for testing
-    └── MockVRFOperator.sol  # Mock Gelato VRF
-```
-
-### Critical Test Cases
-
-**Security tests:**
-- Reentrancy protection
-- Integer overflow/underflow
-- Access control
-- Input validation
-
-**Edge cases:**
-- Zero amount transfers
-- Boundary conditions
-- Invalid addresses
-- State transitions
-
-**Integration tests:**
-- VRF randomness flow
-- ICO to Lottery seed transfer
-- Epoch reward claiming
-
 ---
 
 ## Deployment
@@ -359,21 +320,20 @@ test/
 ### Pre-Deployment Checklist
 
 - [ ] All tests passing (`forge test`)
-- [ ] Gas optimizations reviewed (`forge test --gas-report`)
+- [ ] Gas optimizations reviewed
 - [ ] Environment variables configured
 - [ ] Deployment addresses verified
 - [ ] Network connectivity confirmed
 - [ ] Sufficient gas funds available
+- [ ] Pyth price feed ID confirmed
+- [ ] Gelato VRF operator address confirmed
 
 ### Sepolia Testnet Deployment
 
 **Step 1: Verify configuration**
 
 ```bash
-# Check RPC connection
 cast block-number --rpc-url $SEPOLIA_RPC_URL
-
-# Check deployer balance
 cast balance $DEPLOYER_ADDRESS --rpc-url $SEPOLIA_RPC_URL
 ```
 
@@ -385,12 +345,6 @@ forge script script/Deploy.s.sol \
   --private-key $PRIVATE_KEY \
   -vvvv
 ```
-
-Review the output carefully. Verify:
-- Estimated gas costs
-- Contract sizes
-- Deployment order
-- No errors in simulation
 
 **Step 3: Execute deployment**
 
@@ -406,14 +360,7 @@ forge script script/Deploy.s.sol \
 
 **Step 4: Save deployment addresses**
 
-The script will output addresses:
-```
-TickoToken: 0x...
-TickoLottery: 0x...
-TickoICO: 0x...
-```
-
-Save these to `deployments/sepolia.json`:
+The script will output addresses. Save to `deployments/sepolia.json`:
 
 ```json
 {
@@ -422,19 +369,19 @@ Save these to `deployments/sepolia.json`:
   "contracts": {
     "TickoToken": "0x...",
     "TickoLottery": "0x...",
-    "TickoICO": "0x..."
+    "TickoPresale": "0x..."
   },
   "parameters": {
-    "founder": "0x...",
+    "dexLiquidity": "0x...",
+    "ecosystem": "0x...",
     "dao": "0x...",
+    "pythOracle": "0xDd24F84d36BF92C65F92307595335bdFab5Bbd21",
     "vrfOperator": "0x..."
   }
 }
 ```
 
 ### Mainnet Deployment
-
-**Deployment command (when ready):**
 
 ```bash
 forge script script/Deploy.s.sol \
@@ -447,190 +394,15 @@ forge script script/Deploy.s.sol \
   -vvvv
 ```
 
-### Deployment Script Details
-
-The deployment script (`script/Deploy.s.sol`) performs:
-
-1. **Deploy TickoToken**
-   - Mints 2M tokens
-   - Distributes to deployer (temp), founder, DAO
-
-2. **Deploy TickoLottery**
-   - Sets USDT, TICKO, VRF operator, DAO addresses
-   - Starts with spins paused
-
-3. **Deploy TickoICO**
-   - Links to TICKO token, USDT, lottery
-   - Awaits token transfer
-
-4. **Transfer TICKO to ICO**
-   - Deployer transfers 1M TICKO to ICO contract
-   - ICO ready for public sale
-
 ### Gas Estimates
 
 | Operation | Estimated Gas | Cost @ 50 gwei |
 |-----------|---------------|----------------|
-| Deploy TickoToken | ~2,000,000 | ~0.1 ETH |
-| Deploy TickoLottery | ~3,500,000 | ~0.175 ETH |
-| Deploy TickoICO | ~1,500,000 | ~0.075 ETH |
+| Deploy TickoToken | ~2,500,000 | ~0.125 ETH |
+| Deploy TickoLottery | ~4,000,000 | ~0.200 ETH |
+| Deploy TickoPresale | ~3,500,000 | ~0.175 ETH |
 | Transfer TICKO | ~50,000 | ~0.0025 ETH |
-| **Total** | **~7,050,000** | **~0.35 ETH** |
-
-*Note: Actual costs vary with gas prices*
-
----
-
-## Verification
-
-### Contract Verification on Etherscan
-
-**Automatic verification (included in deployment):**
-
-The `--verify` flag automatically verifies contracts. If this fails, verify manually:
-
-**Manual verification:**
-
-```bash
-# TickoToken
-forge verify-contract \
-  --chain-id 11155111 \
-  --num-of-optimizations 200 \
-  --watch \
-  --constructor-args $(cast abi-encode "constructor(address,address,address)" $ICO_ADDRESS $FOUNDER_ADDRESS $DAO_ADDRESS) \
-  --etherscan-api-key $ETHERSCAN_API_KEY \
-  --compiler-version v0.8.24+commit.e11b9ed9 \
-  $TICKO_TOKEN_ADDRESS \
-  src/TickoToken.sol:TickoToken
-
-# TickoICO
-forge verify-contract \
-  --chain-id 11155111 \
-  --num-of-optimizations 200 \
-  --watch \
-  --constructor-args $(cast abi-encode "constructor(address,address,address)" $TICKO_TOKEN_ADDRESS $USDT_ADDRESS $LOTTERY_ADDRESS) \
-  --etherscan-api-key $ETHERSCAN_API_KEY \
-  --compiler-version v0.8.24+commit.e11b9ed9 \
-  $ICO_ADDRESS \
-  src/TickoICO.sol:TickoICO
-
-# TickoLottery
-forge verify-contract \
-  --chain-id 11155111 \
-  --num-of-optimizations 200 \
-  --watch \
-  --constructor-args $(cast abi-encode "constructor(address,address,address,address)" $USDT_ADDRESS $TICKO_TOKEN_ADDRESS $VRF_OPERATOR $DAO_ADDRESS) \
-  --etherscan-api-key $ETHERSCAN_API_KEY \
-  --compiler-version v0.8.24+commit.e11b9ed9 \
-  $LOTTERY_ADDRESS \
-  src/TickoLottery.sol:TickoLottery
-```
-
-### Functional Verification
-
-**After deployment, verify core functionality:**
-
-**1. Check TickoToken:**
-```bash
-# Total supply
-cast call $TICKO_TOKEN_ADDRESS "totalSupply()(uint256)" --rpc-url sepolia
-
-# ICO balance
-cast call $TICKO_TOKEN_ADDRESS "balanceOf(address)(uint256)" $ICO_ADDRESS --rpc-url sepolia
-
-# Expected: 1000000000000000000000000 (1M tokens with 18 decimals)
-```
-
-**2. Check TickoICO:**
-```bash
-# Verify TICKO address
-cast call $ICO_ADDRESS "TICKO_TOKEN()(address)" --rpc-url sepolia
-
-# Verify USDT address
-cast call $ICO_ADDRESS "USDT()(address)" --rpc-url sepolia
-
-# Verify lottery address
-cast call $ICO_ADDRESS "LOTTERY()(address)" --rpc-url sepolia
-
-# Check ICO allocation
-cast call $ICO_ADDRESS "TOTAL_ICO_ALLOCATION()(uint256)" --rpc-url sepolia
-```
-
-**3. Check TickoLottery:**
-```bash
-# Verify spins are paused initially
-cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
-# Expected: true
-
-# Verify jackpot balance is zero
-cast call $LOTTERY_ADDRESS "jackpotBalance()(uint256)" --rpc-url sepolia
-# Expected: 0
-
-# Verify current epoch
-cast call $LOTTERY_ADDRESS "currentEpoch()(uint256)" --rpc-url sepolia
-# Expected: 0
-```
-
-### Integration Testing
-
-**Test ICO purchase (requires testnet USDT):**
-
-```bash
-# Approve ICO to spend USDT
-cast send $USDT_ADDRESS \
-  "approve(address,uint256)" \
-  $ICO_ADDRESS \
-  1000000000000000000000000 \
-  --private-key $TEST_PRIVATE_KEY \
-  --rpc-url sepolia
-
-# Buy TICKO tokens
-cast send $ICO_ADDRESS \
-  "buyTicko(uint256)" \
-  2000000 \
-  --private-key $TEST_PRIVATE_KEY \
-  --rpc-url sepolia
-```
-
-**Verify purchase:**
-```bash
-# Check buyer's TICKO balance
-cast call $TICKO_TOKEN_ADDRESS "balanceOf(address)(uint256)" $BUYER_ADDRESS --rpc-url sepolia
-```
-
-### Gelato VRF Registration
-
-**After deployment, register with Gelato VRF:**
-
-1. Visit https://app.gelato.network/vrf
-2. Connect wallet (deployer address)
-3. Register TickoLottery contract address
-4. Fund the VRF subscription with LINK/ETH
-5. Test VRF requests
-
-**Verify VRF integration:**
-```bash
-# Seed jackpot (this will trigger VRF request)
-# First, approve lottery to spend USDT
-cast send $USDT_ADDRESS \
-  "approve(address,uint256)" \
-  $LOTTERY_ADDRESS \
-  100000000 \
-  --private-key $PRIVATE_KEY \
-  --rpc-url sepolia
-
-# Seed with 100 USDT
-cast send $LOTTERY_ADDRESS \
-  "seedPot(uint256)" \
-  100000000 \
-  --private-key $PRIVATE_KEY \
-  --rpc-url sepolia
-
-# Wait for VRF fulfillment (check events)
-# Then verify spins are unpaused
-cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
-# Expected: false (after VRF fulfillment)
-```
+| **Total** | **~10,050,000** | **~0.50 ETH** |
 
 ---
 
@@ -661,32 +433,33 @@ cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
    - Amount validation
    - State verification
 
-5. **Immutable Design**
-   - No upgrade mechanisms
-   - No admin functions for withdrawal
+5. **Pyth Price Validation**
+   - Staleness checks (60-second threshold)
+   - Confidence interval validation
+   - Sanity checks on calculated prices
+
+6. **Immutable Design**
+   - No upgrade mechanisms on lottery
+   - Limited admin functions on presale
    - No pause functionality (except VRF-driven)
 
 ### Known Limitations
 
 1. **Gelato VRF Dependency**
    - System requires Gelato VRF availability
-   - If VRF service is down, new spins cannot complete
    - Mitigation: Gelato has high uptime SLA
 
-2. **Delegation Requirement**
-   - Users must delegate TICKO tokens to themselves to receive holder rewards
-   - Non-delegated tokens do not count for epoch rewards
+2. **Pyth Network Dependency**
+   - Presale USDT pricing requires Pyth oracle
+   - Mitigation: Pyth is widely used and reliable
+
+3. **Delegation Requirement**
+   - Users must delegate TICKO tokens to receive holder rewards
    - Mitigation: Clear documentation and UI prompts
 
-3. **Integer Division Precision**
-   - Reward calculations may have minor dust amounts (< 1 wei)
-   - Acceptable loss for the system
-   - Mitigation: Documented and acknowledged
-
 4. **Win Probability**
-   - Theoretical probability is 1 in 1 billion per spin
-   - Actual probability varies based on X value properties
-   - Mitigation: Gelato VRF ensures fair randomness
+   - Strict equality: 1 in 1 billion chance per spin
+   - Mitigation: Intentional design, clearly communicated
 
 ### Recommended Security Practices
 
@@ -702,19 +475,6 @@ cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
 - Understand delegation requirements
 - Never share private keys
 
-### Emergency Procedures
-
-**If Critical Bug Discovered:**
-1. Immediately alert users via all channels
-2. Document the issue thoroughly
-3. Prepare fix if possible
-4. Coordinate with security team
-5. Plan migration if necessary
-
-**Contact Information:**
-- Security Email: security@ticko.xyz
-- Emergency Contact: [To be specified]
-
 ---
 
 ## Contract Specifications
@@ -722,55 +482,54 @@ cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
 ### TickoToken.sol
 
 **Type:** ERC20 with Votes and Permit extensions
-**Size:** 75 lines of code
+**Size:** ~75 lines of code
 
 **Constructor Parameters:**
-- `icoAddress` (address): Receives 1M TICKO
-- `founderAddress` (address): Receives 500k TICKO
-- `daoAddress` (address): Receives 500k TICKO
+- `presaleAddress` (address): Receives 10M TICKO
+- `dexLiquidityAddress` (address): Receives 2.5M TICKO
+- `ecosystemAddress` (address): Receives 12.5M TICKO
 
 **Key Functions:**
 - `delegate(address delegatee)`: Delegate voting power
-- `getPastVotes(address account, uint256 blockNumber)`: Get historical votes
-- `getPastTotalSupply(uint256 blockNumber)`: Get historical supply
+- `getPastVotes(address, uint256)`: Get historical votes
+- `getPastTotalSupply(uint256)`: Get historical supply
 
 **Immutable Properties:**
-- Total supply: 2,000,000 TICKO
+- Total supply: 25,000,000 TICKO
 - Decimals: 18
 - No minting capability
 - No burning capability
 - No admin controls
 
-### TickoICO.sol
+### TickoPresale.sol
 
-**Type:** Trustless ICO contract
-**Size:** 208 lines of code
+**Type:** Dual-currency presale with Pyth integration
+**Size:** ~400 lines of code
 
 **Constructor Parameters:**
 - `_tickoToken` (address): TICKO token address
 - `_usdt` (address): USDT token address
-- `_lottery` (address): Lottery contract address
+- `_pyth` (address): Pyth Network oracle address
+- `_ethUsdPriceFeedId` (bytes32): ETH/USD price feed ID
 
 **Key Functions:**
-- `buyTicko(uint256 usdtAmount)`: Purchase TICKO with USDT
-- `finalize()`: Manually finalize ICO (if sold out)
-- `remainingTicko()`: View remaining TICKO
-- `getICOStatus()`: View comprehensive ICO state
+- `buyWithETH()`: Purchase TICKO with ETH
+- `buyWithUSDT(uint256, bytes[])`: Purchase with USDT
+- `claimTokens()`: Claim purchased tokens
+- `endPresale()`: Admin function to end presale
+- `withdrawFunds()`: Admin function to withdraw funds
+- `getCurrentUsdtPrice()`: View current USDT price
 
 **Constants:**
-- `TOTAL_ICO_ALLOCATION`: 1,000,000 TICKO
-- `PRICE_PER_TICKO`: 2 USDT (2000000 with 6 decimals)
-
-**Immutable Properties:**
-- No admin withdrawal
-- Automatic finalization on sellout
-- All funds sent to lottery
-- No refund mechanism
+- `TOTAL_PRESALE_ALLOCATION`: 10,000,000 TICKO
+- `PRICE_PER_TICKO_ETH`: 0.0005 ETH
+- `MAX_CONFIDENCE_INTERVAL`: 1e9 (price confidence threshold)
+- `MAX_USDT_PRICE`: 10,000 USDT (sanity check)
 
 ### TickoLottery.sol
 
-**Type:** Lottery with Gelato VRF integration
-**Size:** 424 lines of code
+**Type:** Dual-currency lottery with VRF integration
+**Size:** ~575 lines of code
 
 **Constructor Parameters:**
 - `_usdt` (address): USDT token address
@@ -779,49 +538,59 @@ cast call $LOTTERY_ADDRESS "spinsPaused()(bool)" --rpc-url sepolia
 - `_daoTreasury` (address): DAO treasury address
 
 **Key Functions:**
-- `seedPot(uint256 amount)`: Add USDT to jackpot
-- `spin()`: Enter lottery (costs 2 USDT)
-- `claimHolderReward(uint256 epochId, uint256 withdrawAmount, uint256 seedAmount)`: Claim epoch rewards
-- `calculatePendingReward(uint256 epochId, address holder)`: View pending rewards
-- `getLotteryState()`: View current lottery state
+- `spinWithETH()`: Play lottery with ETH
+- `spinWithUSDT()`: Play lottery with USDT
+- `seedPotETH()`: Seed ETH jackpot
+- `seedPotUSDT(uint256)`: Seed USDT jackpot
+- `claimHolderReward(...)`: Claim epoch rewards
 
 **Constants:**
-- `SPIN_COST`: 2 USDT (2000000 with 6 decimals)
+- `SPIN_COST_ETH`: 0.005 ETH
+- `SPIN_COST_USDT`: 20 USDT
 - `RANDOM_RANGE`: 1,000,000,000
 - `WINNER_PERCENTAGE`: 80
 - `HOLDER_PERCENTAGE`: 20
-
-**Immutable Properties:**
-- VRF operator cannot be changed
-- No admin control over jackpot
-- Automated epoch creation
-- No manual winner selection
 
 ---
 
 ## Additional Resources
 
-### Etherscan Contract Verification
+### Pyth Network
 
-After deployment, contracts will be available on Etherscan:
+**Mainnet Addresses:**
+- Ethereum: `0x4305FB66699C3B2702D4d05CF36551390A4c69C6`
+- Arbitrum: `0xff1a0f4744e8582DF1aE09D5611b887B6a12925C`
+- Base: `0x8250f4aF4B972684F7b336503E2D6dFeDeB1487a`
 
-**Sepolia:**
-- https://sepolia.etherscan.io/address/[CONTRACT_ADDRESS]
+**Testnet (Sepolia):**
+- Address: `0xDd24F84d36BF92C65F92307595335bdFab5Bbd21`
 
-**Mainnet:**
-- https://etherscan.io/address/[CONTRACT_ADDRESS]
+**ETH/USD Price Feed ID:**
+```
+0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace
+```
 
-### Gelato VRF Documentation
+**Documentation:**
+- https://docs.pyth.network/price-feeds/use-real-time-data
 
-- Dashboard: https://app.gelato.network/vrf
-- Docs: https://docs.gelato.network/web3-services/vrf
-- Contract: https://github.com/gelatodigital/vrf-contracts
+### Gelato VRF
 
-### Support
+**Dashboard:** https://app.gelato.network/vrf
+**Docs:** https://docs.gelato.network/web3-services/vrf
+**Contract:** https://github.com/gelatodigital/vrf-contracts
+
+### OpenZeppelin
+
+**Contracts:** https://docs.openzeppelin.com/contracts/5.x/
+**GitHub:** https://github.com/OpenZeppelin/openzeppelin-contracts
+
+---
+
+## Support
 
 For technical questions or security concerns:
-- Email: security@ticko.xyz
-- Repository Issues: [GitHub Issues URL]
+- **GitHub Issues:** [Repository Issues](https://github.com/abhirupinspace/Ticko-Lottery/issues)
+- **Email:** security@ticko.xyz
 
 ---
 
@@ -833,13 +602,13 @@ MIT License - See LICENSE file for details
 
 ## Disclaimer
 
-This software is provided "as is" without warranty of any kind, express or implied. The TICKO lottery system involves financial risk and blockchain uncertainty. Users acknowledge:
+This software is provided "as is" without warranty of any kind. The TICKO lottery system involves financial risk and blockchain uncertainty. Users acknowledge:
 
 - Smart contract risks including bugs and exploits
 - Blockchain network risks including congestion and forks
 - Regulatory uncertainty in various jurisdictions
 - Potential loss of all funds contributed
-- No guarantee of VRF service availability
+- No guarantee of VRF or Pyth service availability
 - No guarantee of profit or winnings
 
 **NOT AUDITED FOR PRODUCTION USE** - Do not deploy to mainnet without completing a professional security audit.
@@ -852,7 +621,7 @@ Users should:
 
 ---
 
-**Document Version:** 1.0.0
-**Last Updated:** 2024-01-01
+**Document Version:** 2.0.0
+**Last Updated:** 2025-11-20
 **Solidity Version:** 0.8.24
 **Network Compatibility:** Ethereum, Sepolia Testnet

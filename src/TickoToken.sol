@@ -12,43 +12,43 @@ import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
 ///      No minting, burning, pausing, or owner privileges - completely immutable
 contract TickoToken is ERC20, ERC20Permit, ERC20Votes {
     /// @notice Total fixed supply of TICKO tokens
-    uint256 public constant TOTAL_SUPPLY = 2_000_000 * 1e18; // 2 million tokens
+    uint256 public constant TOTAL_SUPPLY = 25_000_000 * 1e18; // 25 million tokens
 
     /// @notice Distribution amounts
-    uint256 public constant ICO_ALLOCATION = 1_000_000 * 1e18; // 1M for ICO
-    uint256 public constant FOUNDER_ALLOCATION = 500_000 * 1e18; // 500k for Founder
-    uint256 public constant DAO_ALLOCATION = 500_000 * 1e18; // 500k for DAO Treasury
+    uint256 public constant PRESALE_ALLOCATION = 10_000_000 * 1e18; // 10M for Presale (40%)
+    uint256 public constant DEX_LIQUIDITY_ALLOCATION = 2_500_000 * 1e18; // 2.5M for DEX Liquidity (10%)
+    uint256 public constant ECOSYSTEM_ALLOCATION = 12_500_000 * 1e18; // 12.5M for Ecosystem + Marketing (50%)
 
     /// @notice Emitted when the token is deployed and initial distribution is complete
-    /// @param icoAddress Address receiving ICO allocation
-    /// @param founderAddress Address receiving founder allocation
-    /// @param daoAddress Address receiving DAO allocation
+    /// @param presaleAddress Address receiving presale allocation
+    /// @param dexLiquidityAddress Address receiving DEX liquidity allocation
+    /// @param ecosystemAddress Address receiving ecosystem allocation
     event TokenDeployed(
-        address indexed icoAddress,
-        address indexed founderAddress,
-        address indexed daoAddress
+        address indexed presaleAddress,
+        address indexed dexLiquidityAddress,
+        address indexed ecosystemAddress
     );
 
     /// @notice Deploys TICKO token with fixed distribution
-    /// @param icoAddress Address to receive 1M tokens for ICO
-    /// @param founderAddress Address to receive 500k tokens for founder
-    /// @param daoAddress Address to receive 500k tokens for DAO treasury
+    /// @param presaleAddress Address to receive 10M tokens for presale
+    /// @param dexLiquidityAddress Address to receive 2.5M tokens for DEX liquidity
+    /// @param ecosystemAddress Address to receive 12.5M tokens for ecosystem + marketing
     /// @dev Mints entire supply once during deployment, no further minting possible
     constructor(
-        address icoAddress,
-        address founderAddress,
-        address daoAddress
+        address presaleAddress,
+        address dexLiquidityAddress,
+        address ecosystemAddress
     ) ERC20("Ticko", "TICKO") ERC20Permit("Ticko") {
-        require(icoAddress != address(0), "Invalid ICO address");
-        require(founderAddress != address(0), "Invalid founder address");
-        require(daoAddress != address(0), "Invalid DAO address");
+        require(presaleAddress != address(0), "Invalid presale address");
+        require(dexLiquidityAddress != address(0), "Invalid DEX liquidity address");
+        require(ecosystemAddress != address(0), "Invalid ecosystem address");
 
         // Mint entire fixed supply and distribute
-        _mint(icoAddress, ICO_ALLOCATION);
-        _mint(founderAddress, FOUNDER_ALLOCATION);
-        _mint(daoAddress, DAO_ALLOCATION);
+        _mint(presaleAddress, PRESALE_ALLOCATION);
+        _mint(dexLiquidityAddress, DEX_LIQUIDITY_ALLOCATION);
+        _mint(ecosystemAddress, ECOSYSTEM_ALLOCATION);
 
-        emit TokenDeployed(icoAddress, founderAddress, daoAddress);
+        emit TokenDeployed(presaleAddress, dexLiquidityAddress, ecosystemAddress);
     }
 
     // ===========================

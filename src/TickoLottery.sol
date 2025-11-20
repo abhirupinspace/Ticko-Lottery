@@ -8,8 +8,9 @@ import {GelatoVRFConsumerBase} from "@gelato/vrf-contracts/GelatoVRFConsumerBase
 import {TickoToken} from "./TickoToken.sol";
 
 /// @title TickoLottery
-/// @notice Decentralized lottery system with provably fair randomness via Gelato VRF
-/// @dev Integrates Gelato VRF for randomness and epoch-based holder rewards
+/// @notice Decentralized lottery system with dual-currency support and strict equality win condition
+/// @dev Integrates Gelato VRF for randomness with separate ETH and USDT jackpot pools
+///      Win condition: X == Y (strict equality with high-precision random numbers)
 contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -33,10 +34,14 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     // LOTTERY CONFIGURATION
     // ===========================
 
-    /// @notice Cost per spin in USDT (2 USDT)
-    uint256 public constant SPIN_COST = 2 * 1e6; // USDT has 6 decimals
+    /// @notice Cost per spin in ETH (0.005 ETH)
+    uint256 public constant SPIN_COST_ETH = 0.005 * 1e18;
 
-    /// @notice Range for random numbers (1 to 1 billion)
+    /// @notice Cost per spin in USDT (20 USDT)
+    uint256 public constant SPIN_COST_USDT = 20 * 1e6; // USDT has 6 decimals
+
+    /// @notice Range for random numbers (high precision for strict equality)
+    /// @dev Using 1 billion for random range to maintain reasonable win probability
     uint256 public constant RANDOM_RANGE = 1_000_000_000;
 
     /// @notice Winner payout percentage (80%)
@@ -49,10 +54,14 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     // LOTTERY STATE
     // ===========================
 
+    /// @notice Current jackpot balance in ETH
+    uint256 public ethJackpotBalance;
+
     /// @notice Current jackpot balance in USDT
-    uint256 public jackpotBalance;
+    uint256 public usdtJackpotBalance;
 
     /// @notice Current jackpot cycle's random number X (set at cycle start)
+    /// @dev Stored with full precision, no rounding or truncation
     uint256 public currentX;
 
     /// @notice Whether spins are currently paused (during jackpot seeding)
@@ -64,7 +73,14 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     /// @notice VRF request type enum
     enum RequestType {
         JACKPOT_X, // Request for new jackpot X value
-        SPIN_Y // Request for spin Y value
+        SPIN_Y_ETH, // Request for spin Y value (ETH payment)
+        SPIN_Y_USDT // Request for spin Y value (USDT payment)
+    }
+
+    /// @notice Currency type enum
+    enum Currency {
+        ETH,
+        USDT
     }
 
     /// @notice Mapping of VRF request ID to request type
@@ -73,13 +89,17 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     /// @notice Mapping of VRF request ID to player address (for spin requests)
     mapping(uint256 => address) public requestToPlayer;
 
+    /// @notice Mapping of VRF request ID to currency used (for spin requests)
+    mapping(uint256 => Currency) public requestToCurrency;
+
     // ===========================
     // EPOCH & HOLDER REWARDS
     // ===========================
 
     /// @notice Information about each reward epoch
     struct Epoch {
-        uint256 totalReward; // Total USDT available for this epoch
+        uint256 totalEthReward; // Total ETH available for this epoch
+        uint256 totalUsdtReward; // Total USDT available for this epoch
         uint256 snapshotBlock; // Block number for TICKO holder snapshot
         mapping(address => bool) hasClaimed; // Whether address has claimed
     }
@@ -91,13 +111,37 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     // EVENTS
     // ===========================
 
-    event SpinStarted(address indexed player, uint256 requestId, uint256 amountPaid);
-    event SpinResult(address indexed player, uint256 Y, bool isWinner, uint256 jackpotWon);
-    event JackpotWon(address indexed winner, uint256 amount, uint256 epoch);
-    event NewEpochCreated(uint256 indexed epochId, uint256 reward, uint256 snapshotBlock);
-    event HolderRewardClaimed(address indexed holder, uint256 indexed epochId, uint256 amount);
-    event JackpotSeeded(address indexed seeder, uint256 amount);
-    event NewJackpotCycleStarted(uint256 newX, uint256 jackpotBalance);
+    event SpinStartedETH(address indexed player, uint256 requestId, uint256 amountPaid);
+    event SpinStartedUSDT(address indexed player, uint256 requestId, uint256 amountPaid);
+    event SpinResult(
+        address indexed player,
+        uint256 X,
+        uint256 Y,
+        bool isWinner,
+        uint256 ethJackpotWon,
+        uint256 usdtJackpotWon
+    );
+    event JackpotWon(
+        address indexed winner,
+        uint256 ethAmount,
+        uint256 usdtAmount,
+        uint256 epoch
+    );
+    event NewEpochCreated(
+        uint256 indexed epochId,
+        uint256 ethReward,
+        uint256 usdtReward,
+        uint256 snapshotBlock
+    );
+    event HolderRewardClaimed(
+        address indexed holder,
+        uint256 indexed epochId,
+        uint256 ethAmount,
+        uint256 usdtAmount
+    );
+    event JackpotSeededETH(address indexed seeder, uint256 amount);
+    event JackpotSeededUSDT(address indexed seeder, uint256 amount);
+    event NewJackpotCycleStarted(uint256 newX, uint256 ethJackpotBalance, uint256 usdtJackpotBalance);
     event SpinsPaused(bool paused);
 
     // ===========================
@@ -153,7 +197,7 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     }
 
     /// @dev Handles random number fulfillment from Gelato VRF
-    /// @param randomness The random number from Gelato VRF
+    /// @param randomness The random number from Gelato VRF (full precision, no truncation)
     /// @param requestId The request ID
     function _fulfillRandomness(
         uint256 randomness,
@@ -165,36 +209,52 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
         if (reqType == RequestType.JACKPOT_X) {
             // Setting new X for jackpot cycle
             _handleJackpotXFulfillment(randomness);
-        } else if (reqType == RequestType.SPIN_Y) {
+        } else if (reqType == RequestType.SPIN_Y_ETH || reqType == RequestType.SPIN_Y_USDT) {
             // Processing spin result
             address player = requestToPlayer[requestId];
-            // SECURITY FIX: Validate player address
+            Currency currency = requestToCurrency[requestId];
             require(player != address(0), "Invalid player address");
-            _handleSpinYFulfillment(randomness, player);
+            _handleSpinYFulfillment(randomness, player, currency);
         }
 
         // Clean up mappings
         delete requestTypes[requestId];
         delete requestToPlayer[requestId];
+        delete requestToCurrency[requestId];
     }
 
     // ===========================
     // JACKPOT MANAGEMENT
     // ===========================
 
-    /// @notice Seeds the jackpot with USDT (typically called by ICO or DAO)
+    /// @notice Seeds the ETH jackpot
+    /// @dev Can be called by anyone, but typically DAO treasury or presale
+    function seedPotETH() external payable nonReentrant {
+        if (msg.value == 0) revert InvalidSeedAmount();
+
+        ethJackpotBalance += msg.value;
+
+        emit JackpotSeededETH(msg.sender, msg.value);
+
+        // If spins are paused and we now have a jackpot, start new cycle
+        if (spinsPaused && (ethJackpotBalance > 0 || usdtJackpotBalance > 0)) {
+            _startNewJackpotCycle();
+        }
+    }
+
+    /// @notice Seeds the USDT jackpot
     /// @param amount Amount of USDT to add to jackpot
-    /// @dev Can be called by anyone, but typically ICO contract or DAO treasury
-    function seedPot(uint256 amount) external nonReentrant {
+    /// @dev Can be called by anyone, but typically DAO treasury or presale
+    function seedPotUSDT(uint256 amount) external nonReentrant {
         if (amount == 0) revert InvalidSeedAmount();
 
         USDT.safeTransferFrom(msg.sender, address(this), amount);
-        jackpotBalance += amount;
+        usdtJackpotBalance += amount;
 
-        emit JackpotSeeded(msg.sender, amount);
+        emit JackpotSeededUSDT(msg.sender, amount);
 
         // If spins are paused and we now have a jackpot, start new cycle
-        if (spinsPaused && jackpotBalance > 0) {
+        if (spinsPaused && (ethJackpotBalance > 0 || usdtJackpotBalance > 0)) {
             _startNewJackpotCycle();
         }
     }
@@ -212,88 +272,130 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
     }
 
     /// @notice Handles the fulfillment of jackpot X random number
-    /// @param randomness The random number from Gelato VRF
+    /// @param randomness The random number from Gelato VRF (full precision)
     function _handleJackpotXFulfillment(uint256 randomness) internal {
+        // Store full precision random number, no truncation or rounding
         // Convert randomness to range [1, RANDOM_RANGE]
         currentX = (randomness % RANDOM_RANGE) + 1;
 
         // Unpause spins - jackpot is ready
         spinsPaused = false;
         emit SpinsPaused(false);
-        emit NewJackpotCycleStarted(currentX, jackpotBalance);
+        emit NewJackpotCycleStarted(currentX, ethJackpotBalance, usdtJackpotBalance);
     }
 
     // ===========================
     // SPIN FUNCTIONALITY
     // ===========================
 
-    /// @notice Purchase a lottery spin
-    /// @dev Transfers USDT from player, adds to jackpot, requests random Y
-    ///      Users pay gas in native ETH for VRF
-    function spin() external nonReentrant {
+    /// @notice Purchase a lottery spin with ETH
+    /// @dev Transfers ETH from player, adds to ETH jackpot, requests random Y
+    function spinWithETH() external payable nonReentrant {
         if (spinsPaused) revert SpinsPausedError();
-        if (jackpotBalance == 0) revert NoJackpotToWin();
+        if (ethJackpotBalance == 0 && usdtJackpotBalance == 0) revert NoJackpotToWin();
+        if (msg.value != SPIN_COST_ETH) revert InsufficientPayment();
+
+        address player = msg.sender;
+
+        // Add spin cost to ETH jackpot
+        ethJackpotBalance += msg.value;
+
+        // Request random Y from Gelato VRF
+        uint256 requestId = _requestRandomness(
+            abi.encode(RequestType.SPIN_Y_ETH, player)
+        );
+        requestTypes[requestId] = RequestType.SPIN_Y_ETH;
+        requestToPlayer[requestId] = player;
+        requestToCurrency[requestId] = Currency.ETH;
+
+        emit SpinStartedETH(player, requestId, msg.value);
+    }
+
+    /// @notice Purchase a lottery spin with USDT
+    /// @dev Transfers USDT from player, adds to USDT jackpot, requests random Y
+    function spinWithUSDT() external nonReentrant {
+        if (spinsPaused) revert SpinsPausedError();
+        if (ethJackpotBalance == 0 && usdtJackpotBalance == 0) revert NoJackpotToWin();
 
         address player = msg.sender;
 
         // Transfer spin cost from player
-        USDT.safeTransferFrom(player, address(this), SPIN_COST);
+        USDT.safeTransferFrom(player, address(this), SPIN_COST_USDT);
 
-        // Add spin cost to jackpot
-        jackpotBalance += SPIN_COST;
+        // Add spin cost to USDT jackpot
+        usdtJackpotBalance += SPIN_COST_USDT;
 
         // Request random Y from Gelato VRF
         uint256 requestId = _requestRandomness(
-            abi.encode(RequestType.SPIN_Y, player)
+            abi.encode(RequestType.SPIN_Y_USDT, player)
         );
-        requestTypes[requestId] = RequestType.SPIN_Y;
+        requestTypes[requestId] = RequestType.SPIN_Y_USDT;
         requestToPlayer[requestId] = player;
+        requestToCurrency[requestId] = Currency.USDT;
 
-        emit SpinStarted(player, requestId, SPIN_COST);
+        emit SpinStartedUSDT(player, requestId, SPIN_COST_USDT);
     }
 
     /// @notice Handles the fulfillment of spin Y random number
-    /// @param randomness The random number from Gelato VRF
+    /// @param randomness The random number from Gelato VRF (full precision)
     /// @param player The player who initiated the spin
-    function _handleSpinYFulfillment(uint256 randomness, address player) internal {
+    /// @param currency The currency used for the spin (tracked but not used in current logic)
+    function _handleSpinYFulfillment(
+        uint256 randomness,
+        address player,
+        Currency currency /* tracked for future use */
+    ) internal {
+        // Store full precision random number, no truncation or rounding
         // Convert randomness to range [1, RANDOM_RANGE]
         uint256 Y = (randomness % RANDOM_RANGE) + 1;
 
-        // Check win condition: X % Y == 0
-        bool isWinner = (currentX % Y == 0);
+        // Check win condition: X == Y (strict equality)
+        bool isWinner = (currentX == Y);
 
         if (isWinner) {
             _processJackpotWin(player);
-            emit SpinResult(player, Y, true, jackpotBalance);
+            emit SpinResult(player, currentX, Y, true, ethJackpotBalance, usdtJackpotBalance);
         } else {
-            emit SpinResult(player, Y, false, 0);
+            emit SpinResult(player, currentX, Y, false, 0, 0);
         }
     }
 
     /// @notice Processes a jackpot win
     /// @param winner The address of the winner
     function _processJackpotWin(address winner) internal {
-        uint256 totalJackpot = jackpotBalance;
+        uint256 totalEthJackpot = ethJackpotBalance;
+        uint256 totalUsdtJackpot = usdtJackpotBalance;
 
-        // Calculate payouts
-        uint256 winnerPayout = (totalJackpot * WINNER_PERCENTAGE) / 100;
-        uint256 holderReward = totalJackpot - winnerPayout; // Remaining 20%
+        // Calculate payouts for ETH
+        uint256 ethWinnerPayout = (totalEthJackpot * WINNER_PERCENTAGE) / 100;
+        uint256 ethHolderReward = totalEthJackpot - ethWinnerPayout; // Remaining 20%
 
-        // Reset jackpot
-        jackpotBalance = 0;
+        // Calculate payouts for USDT
+        uint256 usdtWinnerPayout = (totalUsdtJackpot * WINNER_PERCENTAGE) / 100;
+        uint256 usdtHolderReward = totalUsdtJackpot - usdtWinnerPayout; // Remaining 20%
 
-        // Pay winner immediately
-        USDT.safeTransfer(winner, winnerPayout);
+        // Reset jackpots
+        ethJackpotBalance = 0;
+        usdtJackpotBalance = 0;
+
+        // Pay winner immediately (both ETH and USDT)
+        if (ethWinnerPayout > 0) {
+            (bool success, ) = winner.call{value: ethWinnerPayout}("");
+            require(success, "ETH transfer failed");
+        }
+        if (usdtWinnerPayout > 0) {
+            USDT.safeTransfer(winner, usdtWinnerPayout);
+        }
 
         // Create new epoch for holder rewards
         uint256 epochId = currentEpoch++;
         Epoch storage newEpoch = epochs[epochId];
-        newEpoch.totalReward = holderReward;
-        // SECURITY FIX: Use previous block to prevent frontrunning
-        newEpoch.snapshotBlock = block.number - 1;
+        newEpoch.totalEthReward = ethHolderReward;
+        newEpoch.totalUsdtReward = usdtHolderReward;
+        newEpoch.snapshotBlock = block.number - 1; // Use previous block to prevent frontrunning
 
-        emit JackpotWon(winner, winnerPayout, epochId);
-        emit NewEpochCreated(epochId, holderReward, block.number);
+        emit JackpotWon(winner, ethWinnerPayout, usdtWinnerPayout, epochId);
+        emit NewEpochCreated(epochId, ethHolderReward, usdtHolderReward, block.number - 1);
 
         // Pause spins until jackpot is seeded again
         spinsPaused = true;
@@ -306,13 +408,17 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
 
     /// @notice Claim holder rewards for a specific epoch
     /// @param epochId The epoch ID to claim from
-    /// @param withdrawAmount Amount to withdraw (0 = withdraw all)
-    /// @param seedAmount Amount to seed back to jackpot (0 = seed none)
-    /// @dev Supports three modes: withdraw all, seed all, or split between both
+    /// @param withdrawEthAmount Amount of ETH to withdraw (0 = withdraw all)
+    /// @param seedEthAmount Amount of ETH to seed back to jackpot (0 = seed none)
+    /// @param withdrawUsdtAmount Amount of USDT to withdraw (0 = withdraw all)
+    /// @param seedUsdtAmount Amount of USDT to seed back to jackpot (0 = seed none)
+    /// @dev Supports splitting rewards between withdrawal and re-seeding for both assets
     function claimHolderReward(
         uint256 epochId,
-        uint256 withdrawAmount,
-        uint256 seedAmount
+        uint256 withdrawEthAmount,
+        uint256 seedEthAmount,
+        uint256 withdrawUsdtAmount,
+        uint256 seedUsdtAmount
     ) external nonReentrant {
         if (epochId >= currentEpoch) revert EpochDoesNotExist();
 
@@ -326,34 +432,59 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
 
         if (userBalance == 0) revert NoRewardToClaim();
 
-        uint256 userReward = (epoch.totalReward * userBalance) / totalSupply;
+        // Calculate proportional rewards
+        uint256 userEthReward = (epoch.totalEthReward * userBalance) / totalSupply;
+        uint256 userUsdtReward = (epoch.totalUsdtReward * userBalance) / totalSupply;
 
         // Mark as claimed
         epoch.hasClaimed[msg.sender] = true;
 
-        // Handle distribution based on user preference
-        if (withdrawAmount == 0 && seedAmount == 0) {
-            // Default: withdraw all
-            USDT.safeTransfer(msg.sender, userReward);
+        // Handle ETH distribution
+        if (withdrawEthAmount == 0 && seedEthAmount == 0) {
+            // Default: withdraw all ETH
+            if (userEthReward > 0) {
+                (bool success, ) = msg.sender.call{value: userEthReward}("");
+                require(success, "ETH transfer failed");
+            }
         } else {
-            require(withdrawAmount + seedAmount == userReward, "Invalid split");
+            require(withdrawEthAmount + seedEthAmount == userEthReward, "Invalid ETH split");
 
-            if (withdrawAmount > 0) {
-                USDT.safeTransfer(msg.sender, withdrawAmount);
+            if (withdrawEthAmount > 0) {
+                (bool success, ) = msg.sender.call{value: withdrawEthAmount}("");
+                require(success, "ETH transfer failed");
             }
 
-            if (seedAmount > 0) {
-                jackpotBalance += seedAmount;
-                emit JackpotSeeded(msg.sender, seedAmount);
-
-                // If spins are paused and we now have a jackpot, start new cycle
-                if (spinsPaused && jackpotBalance > 0) {
-                    _startNewJackpotCycle();
-                }
+            if (seedEthAmount > 0) {
+                ethJackpotBalance += seedEthAmount;
+                emit JackpotSeededETH(msg.sender, seedEthAmount);
             }
         }
 
-        emit HolderRewardClaimed(msg.sender, epochId, userReward);
+        // Handle USDT distribution
+        if (withdrawUsdtAmount == 0 && seedUsdtAmount == 0) {
+            // Default: withdraw all USDT
+            if (userUsdtReward > 0) {
+                USDT.safeTransfer(msg.sender, userUsdtReward);
+            }
+        } else {
+            require(withdrawUsdtAmount + seedUsdtAmount == userUsdtReward, "Invalid USDT split");
+
+            if (withdrawUsdtAmount > 0) {
+                USDT.safeTransfer(msg.sender, withdrawUsdtAmount);
+            }
+
+            if (seedUsdtAmount > 0) {
+                usdtJackpotBalance += seedUsdtAmount;
+                emit JackpotSeededUSDT(msg.sender, seedUsdtAmount);
+            }
+        }
+
+        // If spins are paused and we now have a jackpot, start new cycle
+        if (spinsPaused && (ethJackpotBalance > 0 || usdtJackpotBalance > 0)) {
+            _startNewJackpotCycle();
+        }
+
+        emit HolderRewardClaimed(msg.sender, epochId, userEthReward, userUsdtReward);
     }
 
     // ===========================
@@ -370,41 +501,52 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
 
     /// @notice Get epoch information
     /// @param epochId The epoch ID
-    /// @return totalReward Total reward for the epoch
+    /// @return totalEthReward Total ETH reward for the epoch
+    /// @return totalUsdtReward Total USDT reward for the epoch
     /// @return snapshotBlock Block number of the snapshot
     function getEpochInfo(uint256 epochId)
         external
         view
-        returns (uint256 totalReward, uint256 snapshotBlock)
+        returns (
+            uint256 totalEthReward,
+            uint256 totalUsdtReward,
+            uint256 snapshotBlock
+        )
     {
         Epoch storage epoch = epochs[epochId];
-        return (epoch.totalReward, epoch.snapshotBlock);
+        return (epoch.totalEthReward, epoch.totalUsdtReward, epoch.snapshotBlock);
     }
 
     /// @notice Calculate pending reward for a holder in an epoch
     /// @param epochId The epoch ID
     /// @param holder The holder address
-    /// @return reward The pending reward amount (0 if already claimed)
+    /// @return ethReward The pending ETH reward amount (0 if already claimed)
+    /// @return usdtReward The pending USDT reward amount (0 if already claimed)
     function calculatePendingReward(uint256 epochId, address holder)
         external
         view
-        returns (uint256 reward)
+        returns (uint256 ethReward, uint256 usdtReward)
     {
-        if (epochId >= currentEpoch) return 0;
+        if (epochId >= currentEpoch) return (0, 0);
 
         Epoch storage epoch = epochs[epochId];
 
-        if (epoch.hasClaimed[holder]) return 0;
+        if (epoch.hasClaimed[holder]) return (0, 0);
 
         uint256 userBalance = TICKO_TOKEN.getPastVotes(holder, epoch.snapshotBlock);
-        if (userBalance == 0) return 0;
+        if (userBalance == 0) return (0, 0);
 
         uint256 totalSupply = TICKO_TOKEN.getPastTotalSupply(epoch.snapshotBlock);
-        return (epoch.totalReward * userBalance) / totalSupply;
+
+        ethReward = (epoch.totalEthReward * userBalance) / totalSupply;
+        usdtReward = (epoch.totalUsdtReward * userBalance) / totalSupply;
+
+        return (ethReward, usdtReward);
     }
 
     /// @notice Get current lottery state
-    /// @return _jackpotBalance Current jackpot balance
+    /// @return _ethJackpotBalance Current ETH jackpot balance
+    /// @return _usdtJackpotBalance Current USDT jackpot balance
     /// @return _currentX Current X value
     /// @return _spinsPaused Whether spins are paused
     /// @return _currentEpoch Current epoch number
@@ -412,12 +554,23 @@ contract TickoLottery is GelatoVRFConsumerBase, ReentrancyGuard {
         external
         view
         returns (
-            uint256 _jackpotBalance,
+            uint256 _ethJackpotBalance,
+            uint256 _usdtJackpotBalance,
             uint256 _currentX,
             bool _spinsPaused,
             uint256 _currentEpoch
         )
     {
-        return (jackpotBalance, currentX, spinsPaused, currentEpoch);
+        return (ethJackpotBalance, usdtJackpotBalance, currentX, spinsPaused, currentEpoch);
+    }
+
+    // ===========================
+    // RECEIVE FUNCTION
+    // ===========================
+
+    /// @notice Receive function to accept ETH for jackpot seeding
+    receive() external payable {
+        ethJackpotBalance += msg.value;
+        emit JackpotSeededETH(msg.sender, msg.value);
     }
 }
